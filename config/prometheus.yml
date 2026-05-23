@@ -1,0 +1,147 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+  external_labels:
+    monitor: 'infranod-tormes'
+    environment: 'produccion'
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets:
+            - alertmanager:9093
+
+rule_files:
+  - /etc/prometheus/alert.rules
+
+scrape_configs:
+
+  # ── Prometheus mismo ──────────────────────────────────────────
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
+        labels:
+          service: 'prometheus'
+          role: 'monitoreo'
+
+  # ── DHCP Server exporter ──────────────────────────────────────
+  - job_name: 'dhcp-server'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['dhcp-exporter:9100']
+        labels:
+          service: 'dhcp'
+          role: 'red-corporativa'
+          host: 'dhcp-server'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'dhcp-server'
+
+  # ── DNS Server exporter ───────────────────────────────────────
+  - job_name: 'dns-server'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['dns-exporter:9100']
+        labels:
+          service: 'dns'
+          role: 'red-corporativa'
+          host: 'dns-server'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'dns-server'
+
+  # ── Mail Server exporter ──────────────────────────────────────
+  - job_name: 'mail-server'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['mail-exporter:9100']
+        labels:
+          service: 'mail'
+          role: 'red-corporativa'
+          host: 'mail-server'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'mail-server'
+
+  # ── cAdvisor (métricas de contenedores Docker) ────────────────
+  - job_name: 'cadvisor'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['cadvisor:8080']
+        labels:
+          service: 'docker'
+          role: 'contenedores'
+
+  # ── Alertmanager ──────────────────────────────────────────────
+  - job_name: 'alertmanager'
+    static_configs:
+      - targets: ['alertmanager:9093']
+        labels:
+          service: 'alertmanager'
+          role: 'monitoreo'
+
+  # ── Roundcube exporter ────────────────────────────────────────
+  - job_name: 'roundcube'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['roundcube-exporter:9100']
+        labels:
+          service: 'roundcube'
+          role: 'red-corporativa'
+          host: 'roundcube'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'roundcube'
+
+  # ── Node Exporter del host ────────────────────────────────────
+  - job_name: 'node-exporter-host'
+    scrape_interval: 15s
+    static_configs:
+      - targets: ['node-exporter:9100']
+        labels:
+          service: 'host'
+          role: 'sistema'
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: instance
+        replacement: 'host'
+
+  # ── Blackbox Exporter (sondas HTTP/TCP) ───────────────────────
+  - job_name: 'blackbox-tcp'
+    metrics_path: /probe
+    params:
+      module: [tcp_connect]
+    static_configs:
+      - targets:
+          - dhcp-server:67
+          - dns-server:53
+          - mail-server:25
+          - mail-server:143
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115
+
+  - job_name: 'blackbox-http'
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://grafana:3000/api/health
+          - http://prometheus:9090/-/healthy
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

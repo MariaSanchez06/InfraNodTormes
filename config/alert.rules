@@ -1,0 +1,226 @@
+groups:
+  # ════════════════════════════════════════════════════════════
+  # GRUPO 1: DISPONIBILIDAD DE SERVICIOS DE RED
+  # ════════════════════════════════════════════════════════════
+  - name: servicios_red
+    interval: 15s
+    rules:
+
+      # ALERTA 1: Servidor DHCP caído
+      - alert: ServicioDHCPCaido
+        expr: (time() - last_over_time((timestamp(up{job="dhcp-server"} == 1))[1h:30s])) > 90
+        for: 30s
+        labels:
+          severity: critical
+          servicio: dhcp
+          equipo: infraestructura
+        annotations:
+          summary: "CRÍTICO: Servidor DHCP no disponible"
+          description: |
+            El servidor DHCP ({{ $labels.instance }}) lleva {{ $value | humanizeDuration }}
+            sin responder. Los clientes de la red no podrán obtener configuración IP automática.
+            Acción inmediata requerida.
+          runbook: "docker compose restart dhcp-server"
+
+      # ALERTA 2: Servidor DNS caído
+      - alert: ServicioDNSCaido
+        expr: (time() - last_over_time((timestamp(up{job="dns-server"} == 1))[1h:30s])) > 90
+        for: 30s
+        labels:
+          severity: critical
+          servicio: dns
+          equipo: infraestructura
+        annotations:
+          summary: "CRÍTICO: Servidor DNS no disponible"
+          description: |
+            El servidor DNS ({{ $labels.instance }}) lleva {{ $value | humanizeDuration }}
+            sin responder. La resolución de nombres está interrumpida en la red corporativa.
+            Verificar contenedor y configuración dnsmasq.
+          runbook: "docker compose restart dns-server"
+
+      # ALERTA 3: Servidor de Correo caído
+      - alert: ServicioMailCaido
+        expr: (time() - last_over_time((timestamp(up{job="mail-server"} == 1))[1h:30s])) > 90
+        for: 30s
+        labels:
+          severity: critical
+          servicio: mail
+          equipo: infraestructura
+        annotations:
+          summary: "CRÍTICO: Servidor de correo no disponible"
+          description: |
+            El servidor de correo ({{ $labels.instance }}) lleva {{ $value | humanizeDuration }}
+            sin responder. Los servicios SMTP (25/587) e IMAP (143/993) no están disponibles.
+            Revisar Postfix y Dovecot.
+          runbook: "docker compose restart mail-server"
+
+      # ALERTA 4: Roundcube (webmail) caído
+      - alert: ServicioRoundcubeCaido
+        expr: up{job="roundcube"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          servicio: roundcube
+          equipo: infraestructura
+        annotations:
+          summary: "CRÍTICO: Servidor de webmail no disponible"
+          description: |
+            El servidor Roundcube ({{ $labels.instance }}) no responde.
+            El acceso web al correo (http://localhost:8082) no está disponible.
+          runbook: "docker compose restart roundcube"
+
+      # ALERTA 5: Puerto SMTP 25 no accesible (DESACTIVADA)
+      # - alert: PuertoSMTPCaido
+      #   expr: probe_success{instance="mail-server:25"} == 0
+      #   for: 30s
+      #   labels:
+      #     severity: critical
+      #     servicio: mail
+      #     puerto: "25"
+      #   annotations:
+      #     summary: "CRÍTICO: Puerto SMTP 25 no responde"
+      #     description: |
+      #       El puerto SMTP 25 del servidor de correo no acepta conexiones TCP.
+      #       Los correos entrantes no pueden ser recibidos.
+
+      # ALERTA 5: Puerto DNS 53 no accesible (DESACTIVADA)
+      # - alert: PuertoDNSCaido
+      #   expr: probe_success{instance="dns-server:53"} == 0
+      #   for: 30s
+      #   labels:
+      #     severity: critical
+      #     servicio: dns
+      #     puerto: "53"
+      #   annotations:
+      #     summary: "CRÍTICO: Puerto DNS 53 no responde"
+      #     description: |
+      #       El puerto DNS 53 no acepta conexiones. La resolución de nombres está caída.
+
+  # ════════════════════════════════════════════════════════════
+  # GRUPO 2: RECURSOS DEL SISTEMA
+  # ════════════════════════════════════════════════════════════
+  - name: recursos_sistema
+    interval: 15s
+    rules:
+
+      # ALERTA 6: CPU alta (> 80%)
+      - alert: CPUAltaCritica
+        expr: |
+          (1 - avg by(instance, job) (rate(node_cpu_seconds_total{mode="idle",job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host"}[2m]))) * 100 > 80
+        for: 1m
+        labels:
+          severity: warning
+          tipo: recursos
+        annotations:
+          summary: "AVISO: CPU alta en {{ $labels.instance }}"
+          description: |
+            El uso de CPU en {{ $labels.instance }} ({{ $labels.job }}) es del
+            {{ $value | printf "%.1f" }}%, superando el umbral del 80%.
+            Si persiste más de 5 minutos puede afectar al rendimiento de los servicios.
+
+      - alert: CPUCriticaExtrema
+        expr: |
+          (1 - avg by(instance, job) (rate(node_cpu_seconds_total{mode="idle",job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host"}[2m]))) * 100 > 95
+        for: 2m
+        labels:
+          severity: critical
+          tipo: recursos
+        annotations:
+          summary: "CRÍTICO: CPU saturada en {{ $labels.instance }}"
+          description: |
+            El uso de CPU en {{ $labels.instance }} ha alcanzado el
+            {{ $value | printf "%.1f" }}%. El sistema está al límite de su capacidad.
+
+      # ALERTA 7: Memoria alta (> 90%)
+      - alert: MemoriaAltaCritica
+        expr: |
+          (1 - (node_memory_MemAvailable_bytes{job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host"} / node_memory_MemTotal_bytes{job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host"})) * 100 > 90
+        for: 1m
+        labels:
+          severity: critical
+          tipo: recursos
+        annotations:
+          summary: "CRÍTICO: Memoria crítica en {{ $labels.instance }}"
+          description: |
+            El uso de memoria en {{ $labels.instance }} ({{ $labels.job }}) es del
+            {{ $value | printf "%.1f" }}%, superando el umbral crítico del 90%.
+            Riesgo de OOM (Out Of Memory) inminente.
+
+      - alert: MemoriaAltaAviso
+        expr: |
+          (1 - (node_memory_MemAvailable_bytes{job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host"} / node_memory_MemTotal_bytes{job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host"})) * 100 > 75
+        for: 2m
+        labels:
+          severity: warning
+          tipo: recursos
+        annotations:
+          summary: "AVISO: Memoria alta en {{ $labels.instance }}"
+          description: |
+            El uso de memoria en {{ $labels.instance }} es del
+            {{ $value | printf "%.1f" }}%, superando el aviso del 75%.
+
+      # ALERTA 8: Disco con poco espacio (< 20% libre)
+      - alert: EspacioDiscoCritico
+        expr: |
+          (node_filesystem_avail_bytes{job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host",fstype!~"tmpfs|overlay|aufs",mountpoint="/"} /
+           node_filesystem_size_bytes{job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host",fstype!~"tmpfs|overlay|aufs",mountpoint="/"}) * 100 < 20
+        for: 1m
+        labels:
+          severity: critical
+          tipo: disco
+        annotations:
+          summary: "CRÍTICO: Disco al límite en {{ $labels.instance }}"
+          description: |
+            El espacio libre en disco de {{ $labels.instance }} ({{ $labels.mountpoint }})
+            ha bajado al {{ $value | printf "%.1f" }}%. Menos del 20% disponible.
+            Liberar espacio de inmediato para evitar fallos en los servicios.
+
+      - alert: EspacioDiscoAviso
+        expr: |
+          (node_filesystem_avail_bytes{job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host",fstype!~"tmpfs|overlay|aufs",mountpoint="/"} /
+           node_filesystem_size_bytes{job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host",fstype!~"tmpfs|overlay|aufs",mountpoint="/"}) * 100 < 35
+        for: 5m
+        labels:
+          severity: warning
+          tipo: disco
+        annotations:
+          summary: "AVISO: Disco bajo en {{ $labels.instance }}"
+          description: |
+            El espacio libre en {{ $labels.instance }} es del {{ $value | printf "%.1f" }}%.
+            Planificar limpieza antes de alcanzar el nivel crítico.
+
+  # ════════════════════════════════════════════════════════════
+  # GRUPO 3: CONTENEDORES DOCKER
+  # ════════════════════════════════════════════════════════════
+  - name: contenedores_docker
+    interval: 15s
+    rules:
+
+      # ALERTA 9: Servicio reiniciado (detecta ciclo caída+recuperación en ventana de 5 min)
+      - alert: ContenedorReiniciando
+        expr: |
+          changes(up{job=~"dhcp-server|dns-server|mail-server|roundcube|node-exporter-host"}[5m]) >= 2
+        for: 0s
+        labels:
+          severity: warning
+          tipo: contenedor
+        annotations:
+          summary: "AVISO: Servicio {{ $labels.job }} se ha reiniciado recientemente"
+          description: |
+            El servicio {{ $labels.job }} ({{ $labels.instance }}) ha caído y vuelto
+            a estar disponible en los últimos 5 minutos, lo que indica un reinicio
+            inesperado o inestabilidad.
+            Verificar los logs: docker logs {{ $labels.job }}
+
+      # ALERTA 10: Prometheus no puede hacer scrape (excluye jobs con alerta crítica propia)
+      - alert: ScrapeFallido
+        expr: up{job!~"dhcp-server|dns-server|mail-server|roundcube"} == 0
+        for: 1m
+        labels:
+          severity: warning
+          tipo: monitoreo
+        annotations:
+          summary: "AVISO: Scrape fallido en {{ $labels.job }}"
+          description: |
+            Prometheus no puede recopilar métricas de {{ $labels.instance }}
+            (job: {{ $labels.job }}). Verificar que el exporter está activo.

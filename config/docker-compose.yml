@@ -1,0 +1,428 @@
+networks:
+  red_corporativa:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 192.168.100.0/24
+          gateway: 192.168.100.1
+  red_monitoreo:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.22.0.0/24
+
+volumes:
+  prometheus_data:
+  grafana_data:
+  mail_data:
+  dhcp_leases:
+  roundcube_data:
+
+services:
+
+  # ─────────────────────────────────────────────
+  # DHCP SERVER (ISC DHCP)
+  # ─────────────────────────────────────────────
+  dhcp-server:
+    image: networkboot/dhcpd:latest
+    container_name: dhcp-server
+    hostname: dhcp-server
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.10
+    volumes:
+      - dhcp_leases:/data
+      - ./dhcp/dhcpd.conf:/data/dhcpd.conf:ro
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    command: eth0
+    labels:
+      - "prometheus.scrape=true"
+
+  # DHCP Exporter (métricas para Prometheus)
+  dhcp-exporter:
+    image: prom/node-exporter:latest
+    container_name: dhcp-exporter
+    hostname: dhcp-exporter
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.11
+      red_monitoreo:
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - dhcp_leases:/var/lib/dhcpd:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    ports:
+      - "9101:9100"
+    depends_on:
+      - dhcp-server
+
+  # ─────────────────────────────────────────────
+  # DNS SERVER (dnsmasq)
+  # ─────────────────────────────────────────────
+  dns-server:
+    image: jpillora/dnsmasq:latest
+    container_name: dns-server
+    hostname: dns-server
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.20
+    volumes:
+      - ./dns/dnsmasq.conf:/etc/dnsmasq.conf:ro
+    ports:
+      - "5353:53/udp"
+      - "5353:53/tcp"
+      - "8080:8080"
+    cap_add:
+      - NET_ADMIN
+    environment:
+      - HTTP_USER=admin
+      - HTTP_PASS=admin
+
+  dns-exporter:
+    image: prom/node-exporter:latest
+    container_name: dns-exporter
+    hostname: dns-exporter
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.21
+      red_monitoreo:
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    ports:
+      - "9102:9100"
+    depends_on:
+      - dns-server
+
+  # ─────────────────────────────────────────────
+  # MAIL SERVER (Postfix + Dovecot via docker-mailserver)
+  # ─────────────────────────────────────────────
+  mail-server:
+    image: ghcr.io/docker-mailserver/docker-mailserver:latest
+    container_name: mail-server
+    hostname: mail.tormes.local
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.30
+    ports:
+      - "25:25"
+      - "143:143"
+      - "587:587"
+      - "993:993"
+    volumes:
+      - mail_data:/var/mail
+      - ./mail/postfix-accounts.cf:/tmp/docker-mailserver/postfix-accounts.cf
+      - ./mail/postfix/main.cf:/tmp/docker-mailserver/postfix-main.cf
+      - ./mail/dovecot/dovecot.cf:/tmp/docker-mailserver/dovecot.cf
+    environment:
+      - ENABLE_FAIL2BAN=0
+      - ENABLE_CLAMAV=0
+      - ENABLE_SPAMASSASSIN=0
+      - SSL_TYPE=
+      - PERMIT_DOCKER=network
+      - POSTFIX_INET_PROTOCOLS=ipv4
+      - LOG_LEVEL=info
+    cap_add:
+      - NET_ADMIN
+      - SYS_PTRACE
+    healthcheck:
+      test: ["CMD", "sh", "-c", "ss -ltn | grep -q ':25'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  mail-exporter:
+    image: prom/node-exporter:latest
+    container_name: mail-exporter
+    hostname: mail-exporter
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.31
+      red_monitoreo:
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    ports:
+      - "9103:9100"
+    depends_on:
+      - mail-server
+
+  # ─────────────────────────────────────────────
+  # PROMETHEUS
+  # ─────────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: prometheus
+    hostname: prometheus
+    restart: unless-stopped
+    networks:
+      red_monitoreo:
+        ipv4_address: 172.22.0.10
+      red_corporativa:
+        ipv4_address: 192.168.100.40
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alert.rules:/etc/prometheus/alert.rules:ro
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=15d'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ─────────────────────────────────────────────
+  # GRAFANA
+  # ─────────────────────────────────────────────
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    hostname: grafana
+    restart: unless-stopped
+    networks:
+      red_monitoreo:
+        ipv4_address: 172.22.0.20
+      red_corporativa:
+        ipv4_address: 192.168.100.41
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_DOMAIN=localhost
+      - GF_SMTP_ENABLED=false
+      - GF_LOG_LEVEL=warn
+      - GF_FEATURE_TOGGLES_ENABLE=publicDashboards
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+
+  # ─────────────────────────────────────────────
+  # ALERTMANAGER
+  # ─────────────────────────────────────────────
+  alertmanager:
+    image: prom/alertmanager:latest
+    container_name: alertmanager
+    hostname: alertmanager
+    restart: unless-stopped
+    networks:
+      red_monitoreo:
+        ipv4_address: 172.22.0.40
+    ports:
+      - "9093:9093"
+    volumes:
+      - ./prometheus/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+      - '--web.external-url=http://localhost:9093'
+
+  # ─────────────────────────────────────────────
+  # CLIENTES (generadores de tráfico real)
+  # ─────────────────────────────────────────────
+  cliente-1:
+    image: alpine:latest
+    container_name: cliente-1
+    hostname: cliente-1
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.50
+    dns:
+      - 192.168.100.20
+    volumes:
+      - ./scripts/trafficgen.sh:/trafficgen.sh:ro
+    environment:
+      - CLIENT_ID=1
+      - DNS_SERVER=192.168.100.20
+      - MAIL_SERVER=192.168.100.30
+    command: sh /trafficgen.sh
+    depends_on:
+      - dns-server
+      - mail-server
+
+  cliente-2:
+    image: alpine:latest
+    container_name: cliente-2
+    hostname: cliente-2
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.51
+    dns:
+      - 192.168.100.20
+    volumes:
+      - ./scripts/trafficgen.sh:/trafficgen.sh:ro
+    environment:
+      - CLIENT_ID=2
+      - DNS_SERVER=192.168.100.20
+      - MAIL_SERVER=192.168.100.30
+    command: sh /trafficgen.sh
+    depends_on:
+      - dns-server
+      - mail-server
+
+  cliente-3:
+    image: alpine:latest
+    container_name: cliente-3
+    hostname: cliente-3
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.52
+    dns:
+      - 192.168.100.20
+    volumes:
+      - ./scripts/trafficgen.sh:/trafficgen.sh:ro
+    environment:
+      - CLIENT_ID=3
+      - DNS_SERVER=192.168.100.20
+      - MAIL_SERVER=192.168.100.30
+    command: sh /trafficgen.sh
+    depends_on:
+      - dns-server
+      - mail-server
+
+  # ─────────────────────────────────────────────
+  # cADVISOR (métricas de contenedores Docker)
+  # ─────────────────────────────────────────────
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:latest
+    container_name: cadvisor
+    hostname: cadvisor
+    restart: unless-stopped
+    networks:
+      red_monitoreo:
+        ipv4_address: 172.22.0.50
+    ports:
+      - "8081:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+    privileged: true
+    devices:
+      - /dev/kmsg
+
+  # ─────────────────────────────────────────────
+  # ROUNDCUBE (webmail)
+  # ─────────────────────────────────────────────
+  roundcube:
+    image: roundcube/roundcubemail:latest-apache
+    container_name: roundcube
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.35
+    ports:
+      - "8082:80"
+    volumes:
+      - roundcube_data:/var/roundcube/db
+    environment:
+      - ROUNDCUBEMAIL_DEFAULT_HOST=mail-server
+      - ROUNDCUBEMAIL_DEFAULT_PORT=143
+      - ROUNDCUBEMAIL_SMTP_SERVER=mail-server
+      - ROUNDCUBEMAIL_SMTP_PORT=25
+      - ROUNDCUBEMAIL_DB_TYPE=sqlite
+    depends_on:
+      - mail-server
+
+  roundcube-exporter:
+    image: prom/node-exporter:latest
+    container_name: roundcube-exporter
+    hostname: roundcube-exporter
+    restart: unless-stopped
+    networks:
+      red_corporativa:
+        ipv4_address: 192.168.100.36
+      red_monitoreo:
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    ports:
+      - "9104:9100"
+    depends_on:
+      - roundcube
+
+  # ─────────────────────────────────────────────
+  # NODE EXPORTER del host (métricas del SO anfitrión)
+  # ─────────────────────────────────────────────
+  node-exporter:
+    image: prom/node-exporter:latest
+    container_name: node-exporter
+    hostname: node-exporter
+    restart: unless-stopped
+    networks:
+      red_monitoreo:
+        ipv4_address: 172.22.0.70
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+    command:
+      - '--path.procfs=/host/proc'
+      - '--path.sysfs=/host/sys'
+      - '--collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)'
+    ports:
+      - "9100:9100"
+
+  # ─────────────────────────────────────────────
+  # BLACKBOX EXPORTER (sondas TCP/HTTP)
+  # ─────────────────────────────────────────────
+  blackbox-exporter:
+    image: prom/blackbox-exporter:latest
+    container_name: blackbox-exporter
+    hostname: blackbox-exporter
+    restart: unless-stopped
+    networks:
+      red_monitoreo:
+        ipv4_address: 172.22.0.60
+      red_corporativa:
+        ipv4_address: 192.168.100.60
+    ports:
+      - "9115:9115"
+    volumes:
+      - ./prometheus/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
